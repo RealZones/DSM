@@ -156,6 +156,22 @@ final class MarketApi {
         }
     }
 
+    private static volatile double gemCoins;
+    static CompletableFuture<String> activeProfile(String player) {
+        HttpRequest request=HttpRequest.newBuilder(URI.create("https://dragsim.co/api/player/"+player+"?mode=main"))
+                .timeout(Duration.ofSeconds(20)).GET().build();
+        return HTTP.sendAsync(HttpCompression.request(request),HttpCompression.handler()).thenApply(reply -> {
+            if(reply.statusCode()!=200) throw new Failure(reply.statusCode());
+            JsonObject root=JsonParser.parseString(reply.body()).getAsJsonObject();
+            JsonObject who=root.getAsJsonObject("player");
+            if(who==null || !player.equalsIgnoreCase(who.get("player").getAsString())) throw new Failure(502);
+            String pid=root.getAsJsonObject("profile").get("id").getAsString();
+            if(!pid.matches("[0-9a-fA-F-]{36}")) throw new Failure(502);
+            return pid;
+        });
+    }
+    static double gemCoins() { return gemCoins; }
+
     static CompletableFuture<List<JsonObject>> quotes(List<JsonObject> items) {
         Session known = current();
         if (known == null) return CompletableFuture.failedFuture(new Failure(401));
@@ -164,6 +180,8 @@ final class MarketApi {
         items.forEach(array::add);
         body.add("items", array);
         return retryOnce(() -> call(postRequest("/api/quote", body, known), known)).thenApply(reply -> {
+            JsonElement gemQuote = reply.get("gem_quote");
+            gemCoins = gemQuote != null && gemQuote.isJsonObject() ? TradePrices.number(gemQuote.getAsJsonObject(), "coins") : 0;
             List<JsonObject> estimates = new ArrayList<>();
             for (JsonElement e : reply.getAsJsonArray("estimates")) estimates.add(e.getAsJsonObject());
             return estimates;
@@ -226,7 +244,7 @@ final class MarketApi {
         try {
             JsonObject row = JsonParser.parseString(line).getAsJsonObject();
             String path = row.get("path").getAsString();
-            if (path.equals("/api/trade") || path.equals("/api/event")) return postRequest(path, row.getAsJsonObject("body"), known);
+            if (path.equals("/api/trade") || path.equals("/api/event") || path.equals("/api/dungeon-run")) return postRequest(path, row.getAsJsonObject("body"), known);
         } catch (RuntimeException ignored) {
             // One interrupted disk write should not hold up the receipts after it.
         }
@@ -234,7 +252,8 @@ final class MarketApi {
     }
 
     private static HttpRequest.Builder request(String path, Session known) {
-        var request = HttpRequest.newBuilder(URI.create(BASE + path)).timeout(Duration.ofSeconds(12));
+        String url=path.equals("/api/dungeon-run") ? "https://dsmnet.xyz/v1/profile-stats/run" : BASE+path;
+        var request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(12));
         if (known != null) request.header("Authorization", "Bearer " + known.token);
         return request;
     }

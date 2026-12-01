@@ -23,7 +23,7 @@ final class SharedItemText {
         }
         ambiguous.forEach(names::remove);
     }
-    static String clean(String text) {return text.replaceAll("§.","").replaceAll("\\p{Co}","").strip();}
+    static String clean(String text) {return text.replaceAll("§.","").replaceAll("\\p{Co}"," ").strip();}
     static String key(String text) {return clean(text).replaceAll("\\s+"," ").toLowerCase(Locale.ROOT);}
     static boolean candidate(String tooltip) {
         if(tooltip.length()>24_000 || !tooltip.contains("\n"))return false;

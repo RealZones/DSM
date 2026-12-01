@@ -43,7 +43,6 @@ public final class Market implements ClientModInitializer {
     private static final Pattern PLAYER = Pattern.compile("[A-Za-z0-9_]{1,16}");
     private static final Pattern TRADE_TITLE = Pattern.compile("^You\\s{2,}([A-Za-z0-9_]{1,16})$");
     private static final Pattern DONE = Pattern.compile("^(?:§.)*Trade successful with ([A-Za-z0-9_]{1,16})!");
-    private static final Pattern SIDE = Pattern.compile("^§[ac]\\s+([+\\-])\\s(.*)$");
     private static final String COIN_AMOUNT = "([\\d,]+(?:\\.\\d+)?)\\s*([kmb]?)";
     private static final Pattern COINS_PREFIX = Pattern.compile("coins?\\s*:\\s*" + COIN_AMOUNT, Pattern.CASE_INSENSITIVE);
     private static final Pattern COINS_SUFFIX = Pattern.compile(COIN_AMOUNT + "\\s*coins?", Pattern.CASE_INSENSITIVE);
@@ -59,9 +58,9 @@ public final class Market implements ClientModInitializer {
     private static Receipt receipt;
     private static TradeWindow window;
     private static AbstractContainerScreen<?> tradeScreen;
-    private static double[] tradeTotals;
+    private static TradePrices.Totals tradeTotals;
     private static String quoteKey = "";
-    private static long nextTradeQuote;
+    private static long nextTradeQuote, nextTradeSend, tradeQuoteSerial;
 
     private record TradeWindow(String other, long at, JsonObject detail) {}
 
@@ -83,9 +82,12 @@ public final class Market implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         MarketApi.init();
+        DungeonChestProfit.init();
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, context) -> dispatcher.register(literal("dsm")
                 .executes(c -> status())
                 .then(literal("link").executes(c -> link(c.getSource().getClient())))
+                .then(literal("chests").then(literal("on").executes(c -> { DungeonChestProfit.enabled(true); show(Component.literal("Chest profit enabled.")); return 1; }))
+                        .then(literal("off").executes(c -> { DungeonChestProfit.enabled(false); show(Component.literal("Chest profit disabled.")); return 1; })))
                 .then(literal("site").executes(c -> { show(site()); return 1; }))
                 .then(literal("alerts").then(literal("on").executes(c -> alerts(true)))
                         .then(literal("off").executes(c -> alerts(false))))));
@@ -93,15 +95,17 @@ public final class Market implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(MarketTooltip::tick);
         ClientTickEvents.END_CLIENT_TICK.register(BazaarOrders::tick);
         ItemTooltipCallback.EVENT.register(MarketTooltip::add);
-        ClientReceiveMessageEvents.GAME.register((message, overlay) -> { if (!overlay) { chat(message); MarketTooltip.queueChat(message); } });
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> { if (!overlay) { chat(message); MarketTooltip.queueChat(message); DungeonRunTracker.accept(message.getString()); } });
         ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, at) -> MarketTooltip.queueChat(message));
-        ClientReceiveMessageEvents.GAME_CANCELED.register((message, overlay) -> { if (!overlay) chat(message); });
+        ClientReceiveMessageEvents.GAME_CANCELED.register((message, overlay) -> { if (!overlay) { chat(message); DungeonRunTracker.accept(message.getString()); } });
         ScreenEvents.AFTER_INIT.register((mc, screen, width, height) -> {
             if (!(screen instanceof AbstractContainerScreen<?> menu) || !onDragsim(mc)
                     || !TRADE_TITLE.matcher(menu.getTitle().getString()).matches()) return;
             tradeScreen = menu;
             tradeTotals = null;
             quoteKey = "";
+            nextTradeQuote = nextTradeSend = 0;
+            tradeQuoteSerial++;
             ScreenEvents.afterExtract(screen).register((s, graphics, x, y, delta) -> {
                 if (s == tradeScreen && MarketApi.ready()) TradeTotals.draw(graphics, mc, menu, tradeTotals);
             });
@@ -210,10 +214,10 @@ public final class Market implements ClientModInitializer {
         return true;
     }
 
-    private static boolean onDragsim(Minecraft mc) {
+    static boolean onDragsim(Minecraft mc) {
         if (mc.getCurrentServer() == null) return false;
         String host = mc.getCurrentServer().ip.toLowerCase(Locale.ROOT).split(":", 2)[0].trim();
-        return host.equals("dragsim.co") || host.equals("play.dragsim.co");
+        return host.equals("dragsim.co") || host.endsWith(".dragsim.co");
     }
 
     private static void tick(Minecraft mc) {
@@ -254,19 +258,26 @@ public final class Market implements ClientModInitializer {
     }
 
     private static void deals(JsonObject reply) {
+        DealPreferences preferences = new DealPreferences(reply);
         for (JsonElement e : array(reply, "deals")) {
             JsonObject d = e.getAsJsonObject();
             double profit = d.get("profit").getAsDouble();
-            if (profit < 50_000_000 || !unseen("deal:" + d.get("id").getAsString())) continue;
+            if (!preferences.alerts(profit) || !unseen("deal:" + d.get("id").getAsString())) continue;
             var hover = Component.empty();
             JsonElement volume = d.get("units_sold_24h");
-            if (volume != null && !volume.isJsonNull()) {
+            if (preferences.shows("volume") && volume != null && !volume.isJsonNull()) {
                 hover.append(Component.literal(String.format(Locale.US, "AH volume (24h): %,d sold\n", volume.getAsLong())));
             }
-            show(openAuction(Component.literal("Deal ").withColor(GOLD)
-                    .append(Component.literal(d.get("name").getAsString()).withColor(WHITE))
-                    .append(Component.literal(" " + MarketTooltip.coins(d.get("unit").getAsDouble())).withColor(GRAY))
-                    .append(Component.literal(" +" + MarketTooltip.coins(profit)).withColor(GREEN)), d, hover));
+            if (preferences.shows("target")) hover.append(Component.literal("Estimated resale: " + MarketTooltip.coins(d.get("target").getAsDouble() * d.get("count").getAsDouble()) + "\n"));
+            if (preferences.shows("next_bin")) hover.append(Component.literal("Next lowest BIN: " + MarketTooltip.coins(d.get("next_bin").getAsDouble()) + "\n"));
+            if (preferences.shows("seller")) hover.append(Component.literal("Seller: " + d.get("seller").getAsString() + "\n"));
+            if (preferences.shows("age")) hover.append(Component.literal("Listed " + Math.max(0, (System.currentTimeMillis() - d.get("at").getAsLong()) / 60_000) + "m ago\n"));
+            var line = Component.literal("Deal ").withColor(GOLD)
+                    .append(Component.literal(d.get("name").getAsString()).withColor(WHITE));
+            if (preferences.shows("cost")) line.append(Component.literal(" " + MarketTooltip.coins(d.get("unit").getAsDouble() * d.get("count").getAsDouble())).withColor(GRAY));
+            if (preferences.shows("profit")) line.append(Component.literal(" +" + MarketTooltip.coins(profit)).withColor(GREEN));
+            if (preferences.shows("roi")) line.append(Component.literal(String.format(Locale.US, " (%.1f%%)", d.get("roi").getAsDouble() * 100)).withColor(GREEN));
+            show(openAuction(line, d, hover));
         }
         for (JsonElement e : array(reply, "watch")) {
             JsonObject d = e.getAsJsonObject();
@@ -332,9 +343,9 @@ public final class Market implements ClientModInitializer {
             window = null;
             return;
         }
-        Matcher side = SIDE.matcher(text);
-        if (receipt != null && side.find()) {
-            (side.group(1).equals("+") ? receipt.got : receipt.gave).add(side.group(2));
+        TradeReceipt.Line side = TradeReceipt.parse(text);
+        if (receipt != null && side != null) {
+            (side.received() ? receipt.got : receipt.gave).add(side.text());
             receipt.lastLine = now;
             return;
         }
@@ -376,7 +387,9 @@ public final class Market implements ClientModInitializer {
         var items = new JsonArray();
         var priced = new ArrayList<JsonObject>();
         var sides = new ArrayList<Integer>();
-        double[] totals = new double[2];
+        var counts = new ArrayList<Integer>();
+        var totals = new TradePrices.Sum();
+        double[] gems = new double[2];
         for (Slot slot : screen.getMenu().slots) {
             ItemStack stack = slot.getItem();
             if (slot.container instanceof Inventory || stack.isEmpty()) continue;
@@ -386,18 +399,22 @@ public final class Market implements ClientModInitializer {
             JsonObject raw = itemJson(stack);
             String name = legacy(stack.getHoverName());
             double coins = coinAmount(name);
-            if (raw == null && coins <= 0) continue;
+            double gemAmount = TradePrices.currency(name, "gem");
+            if (raw == null && coins <= 0 && gemAmount <= 0) continue;
             var row = new JsonObject();
             row.addProperty("name", name);
             row.addProperty("count", stack.getCount());
             row.addProperty("slot", slot.index);
             row.addProperty("x", slot.x);
-            if (raw != null) {
+            if (coins > 0) {
+                totals.coins(side, coins);
+            } else if (gemAmount > 0) {
+                gems[side] += gemAmount;
+            } else if (raw != null) {
                 row.add("item", raw);
                 priced.add(raw);
                 sides.add(side);
-            } else {
-                totals[side] += coins;
+                counts.add(stack.getCount());
             }
             items.add(row);
         }
@@ -409,18 +426,27 @@ public final class Market implements ClientModInitializer {
             window = new TradeWindow(title.group(1), now, detail);
         }
         String key = items.toString();
-        if (now < nextTradeQuote || key.equals(quoteKey)) return;
-        quoteKey = key;
-        nextTradeQuote = now + 750;
-        if (priced.isEmpty()) { tradeTotals = totals; return; }
+        if (!key.equals(quoteKey)) {
+            quoteKey = key;
+            tradeTotals = null;
+            nextTradeQuote = 0;
+            tradeQuoteSerial++;
+        }
+        if (now < nextTradeQuote || now < nextTradeSend) return;
+        nextTradeSend = now + 750;
+        nextTradeQuote = now + 15_000;
+        if (priced.isEmpty() && gems[0] == 0 && gems[1] == 0) { tradeTotals = totals.snapshot(); return; }
+        long serial = ++tradeQuoteSerial;
         MarketApi.quotes(priced).whenComplete((rows, error) -> mc.execute(() -> {
-            if (screen != tradeScreen || !key.equals(quoteKey)) return;
-            if (error != null) { quoteKey = ""; nextTradeQuote = System.currentTimeMillis() + 5000; return; }
-            for (int i = 0; i < Math.min(rows.size(), sides.size()); i++) {
-                JsonObject estimate = rows.get(i);
-                totals[sides.get(i)] += estimate.get("value").getAsDouble() * estimate.get("count").getAsDouble();
+            if (screen != tradeScreen || !key.equals(quoteKey) || serial != tradeQuoteSerial) return;
+            if (error != null) nextTradeQuote = System.currentTimeMillis() + 5000;
+            for (int i = 0; i < sides.size(); i++) {
+                JsonObject estimate = error == null && i < rows.size() ? rows.get(i) : null;
+                totals.item(sides.get(i), estimate, counts.get(i));
             }
-            tradeTotals = totals;
+            double rate = error == null ? MarketApi.gemCoins() : 0;
+            for (int side = 0; side < 2; side++) totals.gems(side, gems[side], rate);
+            tradeTotals = totals.snapshot();
         }));
     }
 

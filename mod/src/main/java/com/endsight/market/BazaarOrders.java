@@ -63,23 +63,19 @@ final class BazaarOrders {
         boolean stale = age < -300_000 || age > STALE || now - current.fetchedAt > STALE;
         Product product = current.products.get(BazaarOrder.nameKey(order.name()));
         if (product == null) {
-            lines.add(line("No Bazaar snapshot for this product", 0x999999));
+            lines.add(line("Prices unavailable", 0x999999));
             return true;
         }
         lines.add(line((stale ? "Last known buy order: " : "Highest buy order: ") + price(product.bid), 0xE6B45A));
         lines.add(line((stale ? "Last known sell offer: " : "Lowest sell offer: ") + price(product.ask), 0xE6B45A));
-        if (stale) lines.add(line("Snapshot stale · waiting for an update", 0xEC7A70));
+        if (stale) lines.add(line("Prices outdated · updating…", 0xEC7A70));
         else {
             switch (order.position(product.bid, product.ask)) {
-                case BEHIND -> {
-                    double gap = order.buy() ? product.bid - order.price() : order.price() - product.ask;
-                    lines.add(line((order.buy() ? "Outbid" : "Undercut") + " by " + exact(gap) + " each", 0xEC7A70));
-                }
-                case AT_BEST -> lines.add(line("At best price · queue position unknown", 0x6FCE8B));
-                case AHEAD -> lines.add(line("Your price is ahead of this snapshot", 0x999999));
-                case NO_BOOK -> lines.add(line("No " + (order.buy() ? "buy orders" : "sell offers") + " in snapshot", 0x999999));
+                case BEHIND -> lines.add(line(order.buy() ? "Outbid" : "Undercut", 0xEC7A70));
+                case AT_BEST -> lines.add(line("Best price", 0x6FCE8B));
+                case AHEAD -> lines.add(line("Updating prices…", 0x999999));
+                case NO_BOOK -> lines.add(line("No " + (order.buy() ? "buy orders" : "sell offers"), 0x999999));
             }
-            lines.add(line("Market snapshot " + Math.max(0, age / 1000) + "s ago", 0x888888));
         }
         return true;
     }

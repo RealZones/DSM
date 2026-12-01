@@ -2,6 +2,7 @@ package com.endsight.market;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -24,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import org.slf4j.LoggerFactory;
+import org.lwjgl.glfw.GLFW;
 
 /**
  * Price lines on any item, from the same numbers the site shows: lbin with the bazaar's Buy
@@ -53,7 +55,7 @@ public final class MarketTooltip {
     private static long scanAt;
 
     /** Lines ready to add, and when they were fetched. */
-    private record Answer(long at, List<Component> lines) {}
+    private record Answer(long at, List<Component> lines, List<Component> breakdown) {}
 
     /** What one stack is to the market, worked out once. A null key is not a Skyblock item. */
     private static final class Ref {
@@ -85,6 +87,26 @@ public final class MarketTooltip {
     private static final Map<String, Seen> SEEN = new LinkedHashMap<>();
     private static long retryAt, forgetAt;
     private static boolean busy;
+    private record Quote(long at, JsonObject value) { }
+    private record BatchReply(List<Answer> answers, List<JsonObject> quotes, long at) { }
+    private static final Map<String, Quote> QUOTES = new LinkedHashMap<>(256,.75f,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,Quote> entry) { return size()>512; }
+    };
+
+    /** Numeric prices share the tooltip batch, freshness window and retry pacing. */
+    static JsonObject quote(ItemStack stack) {
+        if (!MarketApi.ready() || stack.isEmpty()) return null;
+        CustomData custom=stack.get(DataComponents.CUSTOM_DATA);
+        if(custom==null)return null;
+        long now=System.currentTimeMillis();
+        Ref ref=ref(stack,custom,now);
+        if(ref.key==null)return null;
+        Quote cached=QUOTES.get(ref.key);
+        if(cached!=null && now-cached.at<FRESH)return cached.value;
+        Seen seen=SEEN.get(ref.key);
+        if(seen==null)SEEN.put(ref.key,new Seen(ref.raw,now-PAUSE));else seen.last=now;
+        return null;
+    }
 
     static void add(ItemStack stack, Item.TooltipContext context, TooltipFlag flag, List<Component> lines) {
         if (stack.isEmpty()) return;
@@ -105,13 +127,20 @@ public final class MarketTooltip {
         Answer found = CACHE.get(key);
         // An old answer still shows while a fresh one is fetched, so a price never blinks out.
         if (found != null) {
-            if (now - found.at < FRESH) return found.lines;
+            if (now - found.at < FRESH) return expanded(found);
         }
         Seen seen = SEEN.get(key);
         if (seen == null) SEEN.put(key, new Seen(raw, now));
         else seen.last = now;
-        return found != null ? found.lines : List.of(Component.literal(now < retryAt ? "Market prices temporarily unavailable" : "Loading market prices…")
+        return found != null ? expanded(found) : List.of(Component.literal(now < retryAt ? "Market prices temporarily unavailable" : "Loading market prices…")
                 .withStyle(ChatFormatting.DARK_GRAY));
+    }
+
+    private static List<Component> expanded(Answer answer) {
+        var window = Minecraft.getInstance().getWindow();
+        boolean shift = InputConstants.isKeyDown(window, GLFW.GLFW_KEY_LEFT_SHIFT)
+                || InputConstants.isKeyDown(window, GLFW.GLFW_KEY_RIGHT_SHIFT);
+        return PriceBreakdown.append(answer.lines, answer.breakdown, shift);
     }
 
     /**
@@ -182,7 +211,7 @@ public final class MarketTooltip {
             REFS.values().removeIf(ref -> now - ref.used > FORGET);
         }
         if (SEEN.isEmpty()) return;
-        if (!Market.tooltipOn() || !MarketApi.ready()) { SEEN.clear(); return; }
+        if (!MarketApi.ready()) { SEEN.clear(); return; }
         // Only a long-stale entry goes: a request that keeps failing should not grow this forever.
         SEEN.values().removeIf(seen -> now - seen.last > FORGET);
         if (busy || now < retryAt) return;
@@ -199,11 +228,13 @@ public final class MarketTooltip {
         busy = true;
         // Parsed on the thread the reply lands on, so a frame never formats anything.
         MarketApi.quotes(items).thenApply(rows -> {
-            List<List<Component>> parsed = new ArrayList<>(rows.size());
-            for (JsonObject row : rows) parsed.add(lore(row));
-            return parsed;
-        }).whenComplete((parsed, error) -> mc.execute(() -> {
+            List<Answer> parsed = new ArrayList<>(rows.size());
+            long at = System.currentTimeMillis();
+            for (JsonObject row : rows) parsed.add(new Answer(at, lore(row), textLines(row, "breakdown")));
+            return new BatchReply(parsed, rows, at);
+        }).whenComplete((reply, error) -> mc.execute(() -> {
             busy = false;
+            List<Answer> parsed = reply == null ? List.of() : reply.answers;
             if (error != null || parsed.size() != keys.size()) {
                 retryAt = System.currentTimeMillis() + RETRY;
                 // Log only the type: request URLs/credentials must never appear here.
@@ -212,14 +243,20 @@ public final class MarketTooltip {
                 LoggerFactory.getLogger("dragsim_market").warn("Price lookup failed ({})", cause == null ? "response size" : cause.getClass().getSimpleName());
                 return;
             }
-            long at = System.currentTimeMillis();
-            for (int i = 0; i < keys.size(); i++) CACHE.put(keys.get(i), new Answer(at, parsed.get(i)));
+            for (int i = 0; i < keys.size(); i++) {
+                CACHE.put(keys.get(i), parsed.get(i));
+                QUOTES.put(keys.get(i),new Quote(reply.at,reply.quotes.get(i)));
+            }
         }));
     }
 
     /** The server's lines as styled text, so a mod reading the tooltip sees "lbin: 1,234", not codes. */
     static List<Component> lore(JsonObject est) {
-        JsonElement lore = est.get("lore");
+        return textLines(est, "lore");
+    }
+
+    private static List<Component> textLines(JsonObject est, String field) {
+        JsonElement lore = est.get(field);
         if (lore == null || !lore.isJsonArray()) return List.of();
         List<Component> out = new ArrayList<>(lore.getAsJsonArray().size());
         for (JsonElement line : lore.getAsJsonArray()) out.add(styled(line.getAsString()));

@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'com.endsight.market'
-version = '0.2.4'
+version = '0.2.13'
 
 dependencies {
     minecraft 'com.mojang:minecraft:26.1.2'

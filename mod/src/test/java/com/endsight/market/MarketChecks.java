@@ -10,6 +10,11 @@ public final class MarketChecks {
         if (!pass) throw new AssertionError(why);
     }
     public static void main(String[] args) throws Exception {
+        TradeReceiptChecks.run();
+        ChestPriceChecks.run();
+        DealPreferenceChecks.main(args);
+        DungeonResultChecks.run();
+        TradePriceChecks.run();
         BazaarOrder sell = BazaarOrder.parse("§aSELL Refined End Stone", List.of("§7Remaining: §a129", "§7Price each: §616,999,984", "Click to cancel and return unfilled funds."));
         check(sell != null && !sell.buy() && sell.name().equals("Refined End Stone") && sell.price() == 16_999_984, "real order screenshot");
         check(sell.position(7_000_000, 12_000_000) == BazaarOrder.Position.BEHIND, "lower sell offer undercuts the user's sale");
@@ -38,6 +43,12 @@ public final class MarketChecks {
         check(ItemPayload.normalize(JsonParser.parseString("{}").getAsJsonObject(), 1) == null, "ordinary vanilla data ignored");
         var catalog=JsonParser.parseString("{\"items\":{\"hyperion\":{\"name\":\"Hyperion\",\"tier\":\"LEGENDARY\"},\"obsidian_drill_od_655\":{\"name\":\"Obsidian Drill OD-655\",\"tier\":\"LEGENDARY\"},\"void_polished_engine\":{\"name\":\"Void-Polished Engine\"},\"perfectly_cut_fuel_tank\":{\"name\":\"Perfectly-Cut Fuel Tank\"},\"blazing_omelette\":{\"name\":\"Blazing Omelette\"},\"refined_obsidian\":{\"name\":\"Refined Obsidian\",\"tier\":\"RARE\"}}}").getAsJsonObject();
         var shared=new SharedItemText(catalog);
+        catalog.getAsJsonObject("items").add("golden_hot_potato_book",JsonParser.parseString("{\"name\":\"Golden Hot Potato Book\",\"tier\":\"LEGENDARY\"}"));
+        shared=new SharedItemText(catalog);
+        var goldenBook=shared.parse("64x §6Golden Hot Potato Book\nAnvil Item\nCombinable in an Anvil\n\ue400\ue200LEGENDARY\ue405\ue405\ue400\ue200REFORGE STONE\ue405");
+        check(goldenBook!=null && goldenBook.raw().get("entry").getAsString().equals("golden_hot_potato_book"),"resource-pack separators preserve rarity boundary in shared book footer");
+        check(goldenBook.raw().get("count").getAsInt()==64,"shared Golden Hot Potato Book keeps full stack count");
+        check(goldenBook.raw().getAsJsonObject("item_data").get("rarity").getAsString().equals("LEGENDARY"),"shared book rarity is not merged into category");
         var hyperion=shared.parse("§dArcane Hyperion §6✪§6✪§6✪§6✪§6✪\nWither Impact\n§d\ue400MYTHIC\ue401 DUNGEON SWORD");
         check(hyperion!=null && hyperion.raw().get("entry").getAsString().equals("hyperion"),"text-only chat item resolved");
         check(hyperion.raw().getAsJsonObject("item_modifiers").get("star_level").getAsInt()==5,"chat stars counted");

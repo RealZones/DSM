@@ -8,7 +8,13 @@ Requires Minecraft 26.1.2, Fabric Loader 0.19.2 or newer, Fabric API for 26.1.2,
 
 Run `/dsm` for link status and `/dsm site` for the browser link. `/dsm alerts off` pauses chat alerts for the running game. Click a deal or listing alert to open the seller's auction house.
 
-Item stacks and saved recipe icons use their server ID. Text-only chat item hovers show prices from a matching owned item when its name and lore agree, otherwise an estimate for the upgrades visible in the message. Unknown catalog names are not guessed. Recipe hovers refresh while open. Bazaar Orders hovers show the highest buy order, lowest sell offer, and whether your order is behind the snapshot's best price. Snapshots refresh every 15 seconds while the orders screen is open; their age is shown, stale comparisons are suppressed, and equal prices do not establish queue position.
+Open Home > Deals > Filters on the site to set profit, return, purchase-price and sales-volume limits. Settings belong to your linked account and also control deal alerts and displayed details in the mod; use DSM 0.2.6 or newer.
+
+Upgraded items offer a Shift breakdown of the upgrades and cosmetics included in the displayed Med estimate, or craft cost when there is no Med. Plain items have no Shift hint. Expanding keeps the original prices unchanged.
+
+Endsight `/pv` hovers share these same market lines and Shift breakdown with ordinary item and chat hovers. Linked clients also report their own completed S+ dungeon results, using the server's floor, duration and grade and the profile resolved at dungeon entry. Shared personal bests cover observed runs only; they do not reconstruct earlier runs or claim records for teammates. The profile statistics service refreshes server-sourced Catacombs XP separately from client run reports.
+
+Item stacks and saved recipe icons use their server ID. Text-only chat item hovers show prices from a matching owned item when its name and lore agree, otherwise an estimate for the upgrades visible in the message. Unknown catalog names are not guessed. Recipe hovers refresh while open. Bazaar Orders hovers show the highest buy order, lowest sell offer, and a short order status. Prices refresh every 15 seconds while the orders screen is open; stale comparisons are suppressed, and equal prices do not establish queue position.
 
 When Endsight is installed, DSM negotiates compressed downloads for its profile browser and decodes the responses before the existing validation. This reduces profile and catalog transfers without changing their source or pricing rules.
 
